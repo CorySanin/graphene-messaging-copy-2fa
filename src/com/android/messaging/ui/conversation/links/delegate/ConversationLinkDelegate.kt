@@ -80,6 +80,22 @@ internal class ConversationLinkDelegateImpl @Inject constructor(
 
     override fun confirmOpenLink(confirmation: ConversationLinkConfirmationUiState) {
         if (_state.compareAndSet(expect = confirmation, update = null)) {
+            val telPrefix = "tel:"
+            val uri = confirmation.uri
+            if (uri.startsWith(telPrefix)) {
+                val originalText = Uri.decode(uri.substring(telPrefix.length)).replace(" ", "")
+                if (originalText.length in 6..8 && originalText.toDoubleOrNull() != null) {
+                    boundScope?.launch(defaultDispatcher) {
+                        _effects.emit(
+                            ConversationScreenEffect.CopyToClipboard(
+                                label = "SMS 2FA code",
+                                text = originalText,
+                            ),
+                        )
+                    }
+                    return
+                }
+            }
             boundScope?.launch(defaultDispatcher) {
                 openUri(uri = confirmation.uri)
             }

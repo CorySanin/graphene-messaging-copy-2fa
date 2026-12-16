@@ -628,27 +628,6 @@ internal class ConversationViewModel @Inject constructor(
         )
     }
 
-    // override fun onExternalUriClicked(uri: String) {
-    //     val telPrefix = "tel:"
-    //     if (uri.startsWith(telPrefix)) {
-    //         val originalText = Uri.decode(uri.substring(telPrefix.length)).replace(" ", "")
-    //         if (originalText.length in 6..8 && originalText.toDoubleOrNull() != null) {
-    //             emitEffect(
-    //                 ConversationScreenEffect.CopyToClipboard(
-    //                     label = "SMS 2FA code",
-    //                     text = originalText,
-    //                 ),
-    //             )
-    //             return
-    //         }
-    //     }
-    //     emitEffect(
-    //         ConversationScreenEffect.OpenExternalUri(
-    //             uri = uri,
-    //         ),
-    //     )
-    // }
-
     override fun onMessageTextChanged(text: String, textRevision: Int) {
         conversationDraftDelegate.onMessageTextChanged(
             messageText = text,
