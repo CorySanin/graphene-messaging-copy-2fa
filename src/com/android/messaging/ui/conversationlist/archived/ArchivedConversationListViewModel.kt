@@ -2,12 +2,14 @@ package com.android.messaging.ui.conversationlist.archived
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.android.messaging.data.conversation.event.ConversationArchiveEvents
 import com.android.messaging.data.conversation.model.ConversationId
 import com.android.messaging.data.conversationlist.model.ConversationListItem
 import com.android.messaging.data.conversationlist.model.ConversationListMode
 import com.android.messaging.data.conversationlist.model.ConversationListSnapshot
 import com.android.messaging.data.debug.DebugFeaturesProvider
 import com.android.messaging.di.core.DefaultDispatcher
+import com.android.messaging.di.core.MainDispatcher
 import com.android.messaging.domain.conversation.usecase.participant.ResolveContactAction
 import com.android.messaging.domain.conversation.usecase.participant.model.ResolveContactActionResult
 import com.android.messaging.ui.contact.model.AddContactRequest
@@ -22,10 +24,12 @@ import com.android.messaging.ui.conversationlist.delegate.ConversationListSelect
 import com.android.messaging.ui.conversationlist.model.ConversationListAvatarUiModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -54,15 +58,20 @@ internal class ArchivedConversationListViewModel @Inject constructor(
     private val selectionDelegate: ConversationListSelectionDelegate,
     uiStateMapper: ArchivedConversationListUiStateMapper,
     private val resolveContactAction: ResolveContactAction,
+    private val conversationArchiveEvents: ConversationArchiveEvents,
     debugFeaturesProvider: DebugFeaturesProvider,
-    @param:DefaultDispatcher
-    private val defaultDispatcher: CoroutineDispatcher,
+    @DefaultDispatcher
+    defaultDispatcher: CoroutineDispatcher,
+    @param:MainDispatcher
+    private val mainDispatcher: CoroutineDispatcher,
 ) : ViewModel(),
     ArchivedConversationListScreenModel {
 
     private val snapshot: StateFlow<ConversationListSnapshot?> = optimisticSnapshotDelegate.snapshot
 
     private val isDebugEnabled = debugFeaturesProvider.isEnabled()
+
+    private val openedConversationId = MutableStateFlow<ConversationId?>(value = null)
 
     private val _effects = Channel<Effect>(Channel.BUFFERED)
     override val effects: Flow<Effect> = _effects.receiveAsFlow()
@@ -73,10 +82,12 @@ internal class ArchivedConversationListViewModel @Inject constructor(
     override val uiState: StateFlow<State> = combine(
         snapshot.filterNotNull(),
         selectionDelegate.selectedIds,
-    ) { snapshot, selectedIds ->
+        openedConversationId,
+    ) { snapshot, selectedIds, openedId ->
         uiStateMapper.map(
             snapshot = snapshot,
             selectedConversationIds = selectedIds,
+            openedConversationId = openedId,
             isDebugEnabled = isDebugEnabled,
         )
     }
@@ -108,6 +119,28 @@ internal class ArchivedConversationListViewModel @Inject constructor(
                 .filter { isEmpty -> isEmpty }
                 .collect { onArchiveEmptied() }
         }
+
+        offerUndoForUnarchivesOutsideList()
+    }
+
+    private fun offerUndoForUnarchivesOutsideList() {
+        viewModelScope.launch(mainDispatcher) {
+            conversationArchiveEvents.unarchivedConversationIds.collect { conversationId ->
+                if (isListed(conversationId)) {
+                    val conversationIds = persistentListOf(conversationId)
+
+                    optimisticSnapshotDelegate.remove(conversationIds)
+                    _effects.trySend(Effect.ConversationsUnarchived(conversationIds))
+                }
+            }
+        }
+    }
+
+    private fun isListed(conversationId: ConversationId): Boolean {
+        return snapshot.value
+            ?.items
+            .orEmpty()
+            .any { item -> item.conversationId == conversationId }
     }
 
     private fun onArchiveEmptied() {
@@ -125,6 +158,7 @@ internal class ArchivedConversationListViewModel @Inject constructor(
             is Action.NavigationAction -> onNavigationAction(action)
             is Action.SelectionAction -> onSelectionAction(action)
             is Action.SnackbarAction -> onSnackbarAction(action)
+            is Action.PaneStateAction -> onPaneStateAction(action)
         }
     }
 
@@ -194,6 +228,14 @@ internal class ArchivedConversationListViewModel @Inject constructor(
 
             is Action.UnarchiveSnackbarDismissed -> {
                 optimisticSnapshotDelegate.discardRemoval(action.conversationIds)
+            }
+        }
+    }
+
+    private fun onPaneStateAction(action: Action.PaneStateAction) {
+        when (action) {
+            is Action.OpenedConversationChanged -> {
+                openedConversationId.value = action.conversationId
             }
         }
     }

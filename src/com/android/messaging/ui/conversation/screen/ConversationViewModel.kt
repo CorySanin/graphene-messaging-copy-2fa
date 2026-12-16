@@ -11,11 +11,13 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.android.messaging.R
+import com.android.messaging.data.conversation.model.ArchivedConversation
 import com.android.messaging.data.conversation.model.ConversationId
 import com.android.messaging.data.conversation.model.MessageId
 import com.android.messaging.data.conversation.model.ParticipantId
 import com.android.messaging.data.conversation.model.draft.ConversationDraft
 import com.android.messaging.data.conversation.model.metadata.ConversationComposerAvailability
+import com.android.messaging.data.extension.isMessageAttachmentUri
 import com.android.messaging.data.subscription.repository.ConversationSimSelectionRepository
 import com.android.messaging.datamodel.MessagingContentProvider
 import com.android.messaging.di.core.DefaultDispatcher
@@ -35,6 +37,9 @@ import com.android.messaging.ui.conversation.composer.model.ComposerAttachmentUi
 import com.android.messaging.ui.conversation.composer.model.ConversationComposerUiState
 import com.android.messaging.ui.conversation.entry.model.ConversationEntryStartupAttachment
 import com.android.messaging.ui.conversation.focus.delegate.ConversationFocusDelegate
+import com.android.messaging.ui.conversation.links.delegate.ConversationLinkActions
+import com.android.messaging.ui.conversation.links.delegate.ConversationLinkDelegate
+import com.android.messaging.ui.conversation.links.model.ConversationLinkConfirmationUiState
 import com.android.messaging.ui.conversation.mediapicker.delegate.ConversationMediaPickerAttachmentActions
 import com.android.messaging.ui.conversation.mediapicker.delegate.ConversationMediaPickerDelegate
 import com.android.messaging.ui.conversation.messages.delegate.ConversationMessageSelectionActions
@@ -50,6 +55,7 @@ import com.android.messaging.ui.conversation.screen.model.ConversationScreenEffe
 import com.android.messaging.ui.conversation.screen.model.ConversationScreenNavEvent as NavEvent
 import com.android.messaging.ui.conversation.screen.model.ConversationScreenScaffoldUiState
 import com.android.messaging.util.ContentType
+import com.android.messaging.util.LogUtil
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineDispatcher
@@ -65,15 +71,21 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 internal interface ConversationScreenModel :
+    ConversationLinkActions,
     ConversationMediaPickerAttachmentActions,
     ConversationMessageSelectionActions {
     val effects: Flow<ConversationScreenEffect>
     val navigationEvents: Flow<NavEvent>
-    val archivedConversationIds: Flow<ConversationId>
+    val archivedConversations: Flow<ArchivedConversation>
+    val unarchivedConversationIds: Flow<ConversationId>
     val mediaPickerOverlayUiState: StateFlow<ConversationMediaPickerOverlayUiState>
     val scaffoldUiState: StateFlow<ConversationScreenScaffoldUiState>
 
-    fun onConversationIdChanged(conversationId: ConversationId?)
+    /** [targetMessageId] is a message the conversation opens scrolled to. */
+    fun onConversationIdChanged(
+        conversationId: ConversationId?,
+        targetMessageId: MessageId? = null,
+    )
     fun onOpenStartupAttachment(
         conversationId: ConversationId,
         startupAttachment: ConversationEntryStartupAttachment,
@@ -95,13 +107,16 @@ internal interface ConversationScreenModel :
     )
 
     fun onLoadOlderMessages()
+    fun onLoadNewerMessages()
+    fun onLoadNewestMessages()
+    fun onLoadMessage(messageId: MessageId)
+    fun onTargetMessageShown(messageId: MessageId)
+    fun onMessageHighlightFinished(messageId: MessageId)
     fun onMessageAvatarClick(messageId: MessageId)
 
     fun onCallClick()
 
     fun onSimSelected(selfParticipantId: ParticipantId)
-
-    fun onExternalUriClicked(uri: String)
 
     fun onMessageTextChanged(text: String, textRevision: Int)
     fun tryStartAddingAttachment(): Boolean
@@ -123,7 +138,8 @@ internal interface ConversationScreenModel :
 
     fun onArchiveConversationClick()
     fun onUnarchiveConversationClick()
-    fun onUndoArchiveClick(conversationId: ConversationId)
+    fun onUndoArchiveClick(archivedConversation: ArchivedConversation)
+    fun onUndoUnarchiveClick(conversationId: ConversationId)
     fun onUnblockClick()
     fun onAddContactClick()
     fun onDeleteConversationClick()
@@ -140,6 +156,8 @@ internal interface ConversationScreenModel :
     fun onScreenStopped()
 }
 
+private const val TAG = "ConversationViewModel"
+
 @HiltViewModel
 internal class ConversationViewModel @Inject constructor(
     private val conversationAudioRecordingDelegate: ConversationAudioRecordingDelegate,
@@ -150,6 +168,7 @@ internal class ConversationViewModel @Inject constructor(
     private val conversationMediaPickerDelegate: ConversationMediaPickerDelegate,
     private val conversationMetadataDelegate: ConversationMetadataDelegate,
     private val conversationFocusDelegate: ConversationFocusDelegate,
+    private val conversationLinkDelegate: ConversationLinkDelegate,
     private val conversationSubscriptionSelectionDelegate:
     ConversationSubscriptionSelectionDelegate,
     conversationComposerUiStateMapper: ConversationComposerUiStateMapper,
@@ -164,6 +183,7 @@ internal class ConversationViewModel @Inject constructor(
     private val resolveContactAction: ResolveContactAction,
 ) : ViewModel(),
     ConversationScreenModel,
+    ConversationLinkActions by conversationLinkDelegate,
     ConversationMediaPickerAttachmentActions by conversationMediaPickerDelegate,
     ConversationMessageSelectionActions by conversationMessageSelectionDelegate {
 
@@ -177,7 +197,8 @@ internal class ConversationViewModel @Inject constructor(
 
     override val effects = _effects.asSharedFlow()
     override val navigationEvents = _navigationEvents.asSharedFlow()
-    override val archivedConversationIds = conversationMetadataDelegate.archivedConversationIds
+    override val archivedConversations = conversationMetadataDelegate.archivedConversations
+    override val unarchivedConversationIds = conversationMetadataDelegate.unarchivedConversationIds
 
     init {
         initializeDelegates()
@@ -198,6 +219,7 @@ internal class ConversationViewModel @Inject constructor(
             subscriptions = subscriptionSelectionState.subscriptions,
             areSubscriptionsLoaded = subscriptionSelectionState.areSubscriptionsLoaded,
             defaultSmsSubscriptionId = subscriptionSelectionState.defaultSmsSubscriptionId,
+            satelliteConnections = subscriptionSelectionState.satelliteConnections,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -216,6 +238,7 @@ internal class ConversationViewModel @Inject constructor(
                 subscriptions = subscriptionSelectionState.subscriptions,
                 areSubscriptionsLoaded = subscriptionSelectionState.areSubscriptionsLoaded,
                 defaultSmsSubscriptionId = subscriptionSelectionState.defaultSmsSubscriptionId,
+                satelliteConnections = subscriptionSelectionState.satelliteConnections,
             )
         },
     )
@@ -224,13 +247,9 @@ internal class ConversationViewModel @Inject constructor(
         conversationDraftDelegate.attachmentLimitWarning,
         conversationMetadataDelegate.isDeleteConversationConfirmationVisible,
         conversationDraftDelegate.isSubjectDialogVisible,
-    ) { attachmentLimitWarning, isDeleteConversationConfirmationVisible, isSubjectDialogVisible ->
-        ConversationScreenDialogUiState(
-            attachmentLimitWarning = attachmentLimitWarning,
-            isDeleteConversationConfirmationVisible = isDeleteConversationConfirmationVisible,
-            isSubjectDialogVisible = isSubjectDialogVisible,
-        )
-    }
+        conversationLinkDelegate.state,
+        ::ConversationScreenDialogUiState,
+    )
 
     override val scaffoldUiState: StateFlow<ConversationScreenScaffoldUiState> = combine(
         conversationMetadataDelegate.state,
@@ -248,6 +267,7 @@ internal class ConversationViewModel @Inject constructor(
             isDeleteConversationConfirmationVisible = dialogUiState
                 .isDeleteConversationConfirmationVisible,
             isSubjectDialogVisible = dialogUiState.isSubjectDialogVisible,
+            linkConfirmation = dialogUiState.linkConfirmation,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -263,6 +283,7 @@ internal class ConversationViewModel @Inject constructor(
             isDeleteConversationConfirmationVisible =
                 conversationMetadataDelegate.isDeleteConversationConfirmationVisible.value,
             isSubjectDialogVisible = conversationDraftDelegate.isSubjectDialogVisible.value,
+            linkConfirmation = conversationLinkDelegate.state.value,
         ),
     )
 
@@ -274,6 +295,7 @@ internal class ConversationViewModel @Inject constructor(
         attachmentLimitWarning: ConversationAttachmentLimitWarning?,
         isDeleteConversationConfirmationVisible: Boolean,
         isSubjectDialogVisible: Boolean,
+        linkConfirmation: ConversationLinkConfirmationUiState?,
     ): ConversationScreenScaffoldUiState {
         val isPresent = metadataState is ConversationMetadataUiState.Present
         val presentMetadata = metadataState as? ConversationMetadataUiState.Present
@@ -291,6 +313,7 @@ internal class ConversationViewModel @Inject constructor(
             attachmentLimitWarning = attachmentLimitWarning,
             isDeleteConversationConfirmationVisible = isDeleteConversationConfirmationVisible,
             isSubjectDialogVisible = isSubjectDialogVisible,
+            linkConfirmation = linkConfirmation,
             metadata = metadataState,
             messages = messagesUiState,
             composer = composerUiState,
@@ -362,6 +385,10 @@ internal class ConversationViewModel @Inject constructor(
             scope = viewModelScope,
             conversationIdFlow = conversationIdFlow,
         )
+        conversationLinkDelegate.bind(
+            scope = viewModelScope,
+            conversationIdFlow = conversationIdFlow,
+        )
         conversationSubscriptionSelectionDelegate.bind(scope = viewModelScope)
         bindDelegateStreams()
     }
@@ -370,6 +397,7 @@ internal class ConversationViewModel @Inject constructor(
         viewModelScope.launch(defaultDispatcher) {
             merge(
                 conversationDraftDelegate.effects,
+                conversationLinkDelegate.effects,
                 conversationMediaPickerDelegate.effects,
                 conversationMessageSelectionDelegate.effects,
                 conversationMetadataDelegate.effects,
@@ -383,9 +411,20 @@ internal class ConversationViewModel @Inject constructor(
         }
     }
 
-    override fun onConversationIdChanged(conversationId: ConversationId?) {
+    override fun onConversationIdChanged(
+        conversationId: ConversationId?,
+        targetMessageId: MessageId?,
+    ) {
         if (conversationId != conversationIdFlow.value) {
             conversationMessageSelectionDelegate.dismissMessageSelection()
+
+            if (conversationId != null && targetMessageId != null) {
+                conversationMessagesDelegate.startAtMessage(
+                    conversationId = conversationId,
+                    messageId = targetMessageId,
+                )
+            }
+
             conversationIdFlow.value = conversationId
             savedStateHandle[CONVERSATION_ID_KEY] = conversationId?.value
         }
@@ -444,6 +483,7 @@ internal class ConversationViewModel @Inject constructor(
         val imageCollectionUri = MessagingContentProvider
             .buildConversationImagesUri(conversationId.value)
             ?.toString()
+            ?.takeIf { startupAttachment.opensInPhotoViewer() } ?: return
 
         emitEffect(
             attachmentPreviewEffect(
@@ -489,6 +529,26 @@ internal class ConversationViewModel @Inject constructor(
 
     override fun onLoadOlderMessages() {
         conversationMessagesDelegate.loadOlderMessages()
+    }
+
+    override fun onLoadNewerMessages() {
+        conversationMessagesDelegate.loadNewerMessages()
+    }
+
+    override fun onLoadNewestMessages() {
+        conversationMessagesDelegate.loadNewestMessages()
+    }
+
+    override fun onLoadMessage(messageId: MessageId) {
+        conversationMessagesDelegate.loadMessage(messageId = messageId)
+    }
+
+    override fun onTargetMessageShown(messageId: MessageId) {
+        conversationMessagesDelegate.highlightMessage(messageId = messageId)
+    }
+
+    override fun onMessageHighlightFinished(messageId: MessageId) {
+        conversationMessagesDelegate.clearMessageHighlight(messageId = messageId)
     }
 
     override fun onMessageAvatarClick(messageId: MessageId) {
@@ -568,26 +628,26 @@ internal class ConversationViewModel @Inject constructor(
         )
     }
 
-    override fun onExternalUriClicked(uri: String) {
-        val telPrefix = "tel:"
-        if (uri.startsWith(telPrefix)) {
-            val originalText = Uri.decode(uri.substring(telPrefix.length)).replace(" ", "")
-            if (originalText.length in 6..8 && originalText.toDoubleOrNull() != null) {
-                emitEffect(
-                    ConversationScreenEffect.CopyToClipboard(
-                        label = "SMS 2FA code",
-                        text = originalText,
-                    ),
-                )
-                return
-            }
-        }
-        emitEffect(
-            ConversationScreenEffect.OpenExternalUri(
-                uri = uri,
-            ),
-        )
-    }
+    // override fun onExternalUriClicked(uri: String) {
+    //     val telPrefix = "tel:"
+    //     if (uri.startsWith(telPrefix)) {
+    //         val originalText = Uri.decode(uri.substring(telPrefix.length)).replace(" ", "")
+    //         if (originalText.length in 6..8 && originalText.toDoubleOrNull() != null) {
+    //             emitEffect(
+    //                 ConversationScreenEffect.CopyToClipboard(
+    //                     label = "SMS 2FA code",
+    //                     text = originalText,
+    //                 ),
+    //             )
+    //             return
+    //         }
+    //     }
+    //     emitEffect(
+    //         ConversationScreenEffect.OpenExternalUri(
+    //             uri = uri,
+    //         ),
+    //     )
+    // }
 
     override fun onMessageTextChanged(text: String, textRevision: Int) {
         conversationDraftDelegate.onMessageTextChanged(
@@ -723,8 +783,14 @@ internal class ConversationViewModel @Inject constructor(
         conversationMetadataDelegate.onUnarchiveConversationClick()
     }
 
-    override fun onUndoArchiveClick(conversationId: ConversationId) {
-        conversationMetadataDelegate.onUndoArchiveClick(conversationId = conversationId)
+    override fun onUndoArchiveClick(archivedConversation: ArchivedConversation) {
+        conversationMetadataDelegate.onUndoArchiveClick(
+            archivedConversation = archivedConversation,
+        )
+    }
+
+    override fun onUndoUnarchiveClick(conversationId: ConversationId) {
+        conversationMetadataDelegate.onUndoUnarchiveClick(conversationId = conversationId)
     }
 
     override fun onUnblockClick() {
@@ -828,4 +894,15 @@ private data class ConversationScreenDialogUiState(
     val attachmentLimitWarning: ConversationAttachmentLimitWarning?,
     val isDeleteConversationConfirmationVisible: Boolean,
     val isSubjectDialogVisible: Boolean,
+    val linkConfirmation: ConversationLinkConfirmationUiState?,
 )
+
+/** A startup attachment comes from the launch intent, so it must never open in another app. */
+private fun ConversationEntryStartupAttachment.opensInPhotoViewer(): Boolean {
+    val isMessageImage = ContentType.isImageType(contentType) && contentUri.isMessageAttachmentUri()
+    if (!isMessageImage) {
+        LogUtil.w(TAG, "Ignoring a startup attachment that is not a message image")
+    }
+
+    return isMessageImage
+}

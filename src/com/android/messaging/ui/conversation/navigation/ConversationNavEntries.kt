@@ -10,6 +10,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.EntryProviderScope
 import androidx.navigation3.runtime.NavKey
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import com.android.messaging.R
 import com.android.messaging.data.conversation.model.ConversationId
 import com.android.messaging.ui.common.components.consumeOppositePaneInsets
@@ -38,7 +39,8 @@ internal fun EntryProviderScope<NavKey>.conversationEntries() {
         content = conversationScreenRouteContent(),
     )
     entry<NewChatNavKey>(
-        metadata = paneTitleMetadata(R.string.start_new_conversation),
+        metadata = conversationDetailPaneMetadata() +
+            paneTitleMetadata(R.string.start_new_conversation),
         content = newChatRouteContent(),
     )
     entry<AddParticipantsNavKey>(
@@ -65,6 +67,7 @@ private fun conversationScreenRouteContent(): @Composable (ConversationNavKey) -
                 conversationId = navKey.conversationId,
                 isLaunchedFromBubble = entryNavState.isLaunchedFromBubble,
                 hasConversationList = entryNavState.hasConversationList,
+                hasArchivedConversationList = entryNavState.hasArchivedConversationList,
                 entryModel = entryNavState.model,
                 entryUiState = entryUiState,
             )
@@ -73,10 +76,12 @@ private fun conversationScreenRouteContent(): @Composable (ConversationNavKey) -
 }
 
 @Composable
+@Suppress("LongMethod") // Long arguments list, not too much logic, so it's ok to suppress
 private fun ConversationRoute(
     conversationId: ConversationId,
     isLaunchedFromBubble: Boolean,
     hasConversationList: Boolean,
+    hasArchivedConversationList: Boolean,
     entryModel: ConversationEntryScreenModel,
     entryUiState: ConversationEntryUiState,
 ) {
@@ -88,6 +93,7 @@ private fun ConversationRoute(
         conversationId = conversationId,
         cancelIncomingNotification = !isLaunchedFromBubble,
         offersArchiveUndo = !hasConversationList,
+        offersUnarchiveUndo = !hasArchivedConversationList,
         onAddPeopleClick = {
             navigator.navigateToAddParticipants(conversationId = conversationId)
         },
@@ -159,6 +165,10 @@ private fun newChatRouteContent(): @Composable (NewChatNavKey) -> Unit {
                 )
                 navigator.navigateToConversation(conversationId = conversationId)
             },
+            autoFocusQueryKey = LocalNavAnimatedContentScope.current,
+            modifier = Modifier
+                .fillMaxSize()
+                .consumeOppositePaneInsets(),
         )
     }
 }

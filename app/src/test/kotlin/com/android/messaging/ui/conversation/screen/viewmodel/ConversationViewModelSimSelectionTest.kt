@@ -4,6 +4,8 @@ import androidx.lifecycle.SavedStateHandle
 import com.android.messaging.data.conversation.model.ConversationId
 import com.android.messaging.data.conversation.model.ParticipantId
 import com.android.messaging.data.conversation.model.metadata.ConversationSubscriptionLabel
+import com.android.messaging.data.satellite.model.SatelliteConnection
+import com.android.messaging.data.satellite.repository.SatelliteConnectionsRepository
 import com.android.messaging.data.subscription.model.SubId
 import com.android.messaging.data.subscription.model.Subscription
 import com.android.messaging.data.subscription.repository.ConversationSimSelectionRepository
@@ -24,6 +26,7 @@ import com.android.messaging.ui.conversation.composer.mapper.ConversationCompose
 import com.android.messaging.ui.conversation.composer.model.ConversationComposerUiState
 import com.android.messaging.ui.conversation.composer.model.ConversationDraftState
 import com.android.messaging.ui.conversation.focus.delegate.ConversationFocusDelegate
+import com.android.messaging.ui.conversation.links.delegate.ConversationLinkDelegate
 import com.android.messaging.ui.conversation.mediapicker.delegate.ConversationMediaPickerDelegate
 import com.android.messaging.ui.conversation.messages.delegate.ConversationMessageSelectionDelegate
 import com.android.messaging.ui.conversation.messages.delegate.ConversationMessagesDelegate
@@ -67,6 +70,7 @@ internal class ConversationViewModelSimSelectionTest {
     private val conversationMediaPickerDelegate = mockk<ConversationMediaPickerDelegate>()
     private val conversationMetadataDelegate = mockk<ConversationMetadataDelegate>()
     private val conversationFocusDelegate = mockk<ConversationFocusDelegate>()
+    private val conversationLinkDelegate = mockk<ConversationLinkDelegate>()
     private val conversationComposerUiStateMapper = mockk<ConversationComposerUiStateMapper>()
     private val simSelectionRepository = mockk<ConversationSimSelectionRepository>()
     private val subscriptionsRepository = mockk<SubscriptionsRepository>()
@@ -125,10 +129,15 @@ internal class ConversationViewModelSimSelectionTest {
         } returns MutableStateFlow(false)
         every { conversationMetadataDelegate.effects } returns emptyFlow()
         every { conversationMetadataDelegate.navigationEvents } returns emptyFlow()
-        every { conversationMetadataDelegate.archivedConversationIds } returns emptyFlow()
+        every { conversationMetadataDelegate.archivedConversations } returns emptyFlow()
+        every { conversationMetadataDelegate.unarchivedConversationIds } returns emptyFlow()
         every { conversationMetadataDelegate.bind(any(), any()) } just runs
 
         every { conversationFocusDelegate.bind(any(), any()) } just runs
+
+        every { conversationLinkDelegate.state } returns MutableStateFlow(null)
+        every { conversationLinkDelegate.effects } returns emptyFlow()
+        every { conversationLinkDelegate.bind(any(), any()) } just runs
 
         every {
             conversationComposerUiStateMapper.map(
@@ -286,6 +295,10 @@ internal class ConversationViewModelSimSelectionTest {
     private fun createViewModel(): ConversationViewModel {
         val subscriptionSelectionDelegate = ConversationSubscriptionSelectionDelegateImpl(
             subscriptionsRepository = subscriptionsRepository,
+            satelliteConnectionsRepository = object : SatelliteConnectionsRepository {
+                override fun observeSatelliteConnections(subIds: Collection<SubId>) =
+                    flowOf(persistentMapOf<SubId, SatelliteConnection>())
+            },
             defaultDispatcher = mainDispatcherRule.testDispatcher,
         )
         return ConversationViewModel(
@@ -297,6 +310,7 @@ internal class ConversationViewModelSimSelectionTest {
             conversationMediaPickerDelegate = conversationMediaPickerDelegate,
             conversationMetadataDelegate = conversationMetadataDelegate,
             conversationFocusDelegate = conversationFocusDelegate,
+            conversationLinkDelegate = conversationLinkDelegate,
             conversationSubscriptionSelectionDelegate = subscriptionSelectionDelegate,
             conversationComposerUiStateMapper = conversationComposerUiStateMapper,
             simSelectionRepository = simSelectionRepository,

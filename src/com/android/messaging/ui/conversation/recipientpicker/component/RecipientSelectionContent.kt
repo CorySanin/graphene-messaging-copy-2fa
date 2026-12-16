@@ -27,9 +27,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.navigationevent.NavigationEventTransitionState.InProgress
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import com.android.messaging.R
 import com.android.messaging.ui.conversation.preview.previewSimSelectorUiState
 import com.android.messaging.ui.conversation.recipientpicker.component.simselector.NewChatSimSelectorRow
@@ -48,6 +55,7 @@ import com.android.messaging.ui.recipientselection.model.selection.RecipientSele
 import com.android.messaging.ui.recipientselection.model.selection.RecipientSelectionRowDecorators
 import com.android.messaging.ui.recipientselection.model.selection.RecipientSelectionStrings
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun RecipientSelectionContent(
@@ -57,7 +65,10 @@ internal fun RecipientSelectionContent(
     onRecipientDestinationClick: OnRecipientDestinationAction,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    containerShape: Shape = RectangleShape,
     autoFocusQuery: Boolean = false,
+    autoFocusQueryKey: Any = Unit,
     onLoadMore: () -> Unit = {},
     onPrimaryActionClick: () -> Unit = {},
     onQueryChanged: (String) -> Unit = {},
@@ -75,12 +86,15 @@ internal fun RecipientSelectionContent(
     )
     RecipientSelectionAutoFocusEffect(
         autoFocusQuery = autoFocusQuery,
+        autoFocusQueryKey = autoFocusQueryKey,
         focusRequester = queryFocusRequester,
     )
 
     RecipientSelectionContentLayout(
         modifier = modifier,
         contentPadding = contentPadding,
+        containerColor = containerColor,
+        containerShape = containerShape,
         pinnedTopContent = pinnedTopContent,
         queryArea = {
             RecipientSelectionArmedQueryArea(
@@ -121,21 +135,23 @@ private fun RecipientSelectionContentLayout(
     queryArea: @Composable () -> Unit,
     contactsArea: @Composable () -> Unit,
     contentPadding: PaddingValues,
+    containerColor: Color,
+    containerShape: Shape,
     modifier: Modifier = Modifier,
     pinnedTopContent: (@Composable () -> Unit)? = null,
 ) {
     val layoutDirection = LocalLayoutDirection.current
 
     Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = modifier.padding(top = contentPadding.calculateTopPadding()),
+        shape = containerShape,
+        color = containerColor,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
                     start = contentPadding.calculateStartPadding(layoutDirection),
-                    top = contentPadding.calculateTopPadding(),
                     end = contentPadding.calculateEndPadding(layoutDirection),
                 )
                 .padding(horizontal = 16.dp),
@@ -293,7 +309,12 @@ private fun recipientSelectionUnselectedDestinationOrNull(
     selectedRecipients: ImmutableList<SelectedRecipient>,
 ): String? {
     val destination = when (item) {
-        is RecipientPickerListItem.Contact -> item.destinations.singleOrNull()?.normalizedValue
+        is RecipientPickerListItem.Contact -> {
+            val contactDestination = item.queryMatchedDestination
+                ?: item.destinations.singleOrNull()
+
+            contactDestination?.normalizedValue
+        }
         is RecipientPickerListItem.SyntheticPhone -> item.normalizedDestination
     }
 
@@ -362,10 +383,21 @@ private fun RecipientSelectionArmedContactsArea(
 @Composable
 private fun RecipientSelectionAutoFocusEffect(
     autoFocusQuery: Boolean,
+    autoFocusQueryKey: Any,
     focusRequester: FocusRequester,
 ) {
     if (autoFocusQuery) {
-        LaunchedEffect(Unit) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val gestureState = LocalNavigationEventDispatcherOwner
+            .current
+            ?.navigationEventDispatcher
+            ?.transitionState
+
+        LaunchedEffect(autoFocusQueryKey) {
+            // A back swipe composes the page it reveals; the keyboard waits until the swipe commits.
+            if (gestureState?.value is InProgress) {
+                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+            }
             focusRequester.requestFocus()
         }
     }

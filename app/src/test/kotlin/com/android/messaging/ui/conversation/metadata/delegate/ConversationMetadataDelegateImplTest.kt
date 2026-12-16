@@ -3,13 +3,16 @@ package com.android.messaging.ui.conversation.metadata.delegate
 import app.cash.turbine.test
 import com.android.messaging.data.blockedparticipants.repository.BlockedParticipantsRepository
 import com.android.messaging.data.conversation.event.ConversationArchiveEventsImpl
+import com.android.messaging.data.conversation.model.ArchivedConversation
 import com.android.messaging.data.conversation.model.ConversationId
 import com.android.messaging.data.conversation.model.ParticipantId
 import com.android.messaging.data.conversation.model.metadata.ConversationComposerAvailability
 import com.android.messaging.data.conversation.model.metadata.ConversationMetadata
 import com.android.messaging.data.conversation.repository.ConversationsRepository
 import com.android.messaging.domain.conversation.usecase.action.ArchiveConversation
+import com.android.messaging.domain.conversation.usecase.action.CheckConversationActionRequirements
 import com.android.messaging.domain.conversation.usecase.action.ConversationActionRequirementsResult
+import com.android.messaging.domain.conversation.usecase.action.UnarchiveConversation
 import com.android.messaging.testutil.MainDispatcherRule
 import com.android.messaging.testutil.TEST_CALL_ACTION_PHONE_NUMBER
 import com.android.messaging.ui.conversation.metadata.mapper.ConversationMetadataUiStateMapper
@@ -17,6 +20,7 @@ import com.android.messaging.ui.conversation.metadata.model.ConversationMetadata
 import com.android.messaging.ui.conversation.screen.model.ConversationScreenEffect
 import com.android.messaging.ui.conversation.screen.model.ConversationScreenNavEvent
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -60,7 +64,7 @@ class ConversationMetadataDelegateImplTest {
     }
 
     @Test
-    fun onUnarchiveConversationClick_unarchivesViaRepositoryWithoutClosing() {
+    fun onUnarchiveConversationClick_unarchivesAndEmitsCloseAfterUnarchive() {
         runTest(context = mainDispatcherRule.testDispatcher) {
             val harness = createHarness(conversationId = ConversationId("conversation-42"))
 
@@ -69,13 +73,69 @@ class ConversationMetadataDelegateImplTest {
                     harness.delegate.onUnarchiveConversationClick()
                     advanceUntilIdle()
 
-                    expectNoEvents()
+                    assertEquals(
+                        ConversationScreenNavEvent.CloseAfterUnarchive,
+                        awaitItem(),
+                    )
                     cancelAndIgnoreRemainingEvents()
                 }
 
                 coVerify(exactly = 1) {
+                    harness.unarchiveConversation(
+                        conversationId = ConversationId("conversation-42"),
+                    )
+                }
+                coVerify(exactly = 0) {
+                    harness.conversationsRepository.unarchiveConversation(conversationId = any())
+                    harness.conversationsRepository.pinConversation(conversationId = any())
+                }
+            } finally {
+                harness.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun onUndoUnarchiveClick_rearchivesWithoutAnArchiveEvent() {
+        runTest(context = mainDispatcherRule.testDispatcher) {
+            val harness = createHarness(conversationId = ConversationId("conversation-42"))
+
+            try {
+                harness.delegate.onUndoUnarchiveClick(
+                    conversationId = ConversationId("conversation-42"),
+                )
+                advanceUntilIdle()
+
+                coVerify(exactly = 1) {
                     harness.conversationsRepository
-                        .unarchiveConversation(conversationId = ConversationId("conversation-42"))
+                        .archiveConversation(conversationId = ConversationId("conversation-42"))
+                }
+                coVerify(exactly = 0) {
+                    harness.archiveConversation(conversationId = any())
+                }
+            } finally {
+                harness.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun unarchivedConversationIds_dropsEventsForOtherConversations() {
+        runTest(context = mainDispatcherRule.testDispatcher) {
+            val harness = createHarness(conversationId = ConversationId("conversation-42"))
+
+            try {
+                harness.delegate.unarchivedConversationIds.test {
+                    harness.conversationArchiveEvents.notifyUnarchived(
+                        conversationId = ConversationId("conversation-7"),
+                    )
+                    harness.conversationArchiveEvents.notifyUnarchived(
+                        conversationId = ConversationId("conversation-42"),
+                    )
+
+                    assertEquals(ConversationId("conversation-42"), awaitItem())
+                    expectNoEvents()
+                    cancelAndIgnoreRemainingEvents()
                 }
             } finally {
                 harness.cancel()
@@ -90,13 +150,45 @@ class ConversationMetadataDelegateImplTest {
 
             try {
                 harness.delegate.onUndoArchiveClick(
-                    conversationId = ConversationId("conversation-7"),
+                    archivedConversation = ArchivedConversation(
+                        conversationId = ConversationId("conversation-7"),
+                        wasPinned = false,
+                    ),
                 )
                 advanceUntilIdle()
 
                 coVerify(exactly = 1) {
                     harness.conversationsRepository
                         .unarchiveConversation(conversationId = ConversationId("conversation-7"))
+                }
+                coVerify(exactly = 0) {
+                    harness.conversationsRepository.pinConversation(conversationId = any())
+                }
+            } finally {
+                harness.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun onUndoArchiveClick_repinsAPinnedConversationOnceUnarchived() {
+        runTest(context = mainDispatcherRule.testDispatcher) {
+            val harness = createHarness(conversationId = ConversationId("conversation-42"))
+
+            try {
+                harness.delegate.onUndoArchiveClick(
+                    archivedConversation = ArchivedConversation(
+                        conversationId = ConversationId("conversation-7"),
+                        wasPinned = true,
+                    ),
+                )
+                advanceUntilIdle()
+
+                coVerifyOrder {
+                    harness.conversationsRepository
+                        .unarchiveConversation(conversationId = ConversationId("conversation-7"))
+                    harness.conversationsRepository
+                        .pinConversation(conversationId = ConversationId("conversation-7"))
                 }
             } finally {
                 harness.cancel()
@@ -231,6 +323,43 @@ class ConversationMetadataDelegateImplTest {
     }
 
     @Test
+    fun onDeleteConversationClick_whenPreferredSmsSimIsMissing_showsConfirmation() {
+        runTest(context = mainDispatcherRule.testDispatcher) {
+            val harness = createHarness(
+                conversationId = ConversationId("conversation-42"),
+                checkConversationActionRequirements = { requiresPreferredSmsSim ->
+                    when {
+                        requiresPreferredSmsSim -> {
+                            ConversationActionRequirementsResult.NoPreferredSmsSim
+                        }
+
+                        else -> ConversationActionRequirementsResult.Ready
+                    }
+                },
+            )
+
+            try {
+                advanceUntilIdle()
+
+                harness.delegate.effects.test {
+                    harness.delegate.onDeleteConversationClick()
+                    advanceUntilIdle()
+
+                    expectNoEvents()
+                    cancelAndIgnoreRemainingEvents()
+                }
+
+                assertEquals(
+                    true,
+                    harness.delegate.isDeleteConversationConfirmationVisible.value,
+                )
+            } finally {
+                harness.cancel()
+            }
+        }
+    }
+
+    @Test
     fun confirmDeleteConversation_deletesViaRepositoryAndEmitsCloseConversation() {
         runTest(context = mainDispatcherRule.testDispatcher) {
             val harness = createHarness(conversationId = ConversationId("conversation-42"))
@@ -290,6 +419,8 @@ class ConversationMetadataDelegateImplTest {
                         harness.delegate.isDeleteConversationConfirmationVisible.value,
                     )
                     coVerify(exactly = 0) {
+                        harness.archiveConversation(conversationId = any())
+                        harness.unarchiveConversation(conversationId = any())
                         harness.conversationsRepository.archiveConversation(
                             conversationId = any(),
                         )
@@ -308,7 +439,11 @@ class ConversationMetadataDelegateImplTest {
         }
     }
 
-    private fun createHarness(conversationId: ConversationId?): DelegateHarness {
+    private fun createHarness(
+        conversationId: ConversationId?,
+        checkConversationActionRequirements: CheckConversationActionRequirements =
+            CheckConversationActionRequirements { ConversationActionRequirementsResult.Ready },
+    ): DelegateHarness {
         val dispatcher = mainDispatcherRule.testDispatcher
         val scope = TestScope(dispatcher)
         val conversationsRepository = mockk<ConversationsRepository>(relaxed = true)
@@ -316,6 +451,8 @@ class ConversationMetadataDelegateImplTest {
         val conversationIdFlow = MutableStateFlow(conversationId)
         val metadataFlow = MutableStateFlow<ConversationMetadata?>(value = null)
         val archiveConversation = mockk<ArchiveConversation>(relaxed = true)
+        val unarchiveConversation = mockk<UnarchiveConversation>(relaxed = true)
+        val conversationArchiveEvents = ConversationArchiveEventsImpl()
 
         every {
             conversationsRepository.getConversationMetadata(any())
@@ -342,14 +479,13 @@ class ConversationMetadataDelegateImplTest {
         }
 
         val delegate = ConversationMetadataDelegateImpl(
-            checkConversationActionRequirements = {
-                ConversationActionRequirementsResult.Ready
-            },
+            checkConversationActionRequirements = checkConversationActionRequirements,
             conversationsRepository = conversationsRepository,
             conversationMetadataUiStateMapper = mapper,
             blockedParticipantsRepository = mockk<BlockedParticipantsRepository>(relaxed = true),
-            conversationArchiveEvents = ConversationArchiveEventsImpl(),
+            conversationArchiveEvents = conversationArchiveEvents,
             archiveConversation = archiveConversation,
+            unarchiveConversation = unarchiveConversation,
             defaultDispatcher = dispatcher,
         )
         delegate.bind(
@@ -361,6 +497,8 @@ class ConversationMetadataDelegateImplTest {
             delegate = delegate,
             conversationsRepository = conversationsRepository,
             archiveConversation = archiveConversation,
+            unarchiveConversation = unarchiveConversation,
+            conversationArchiveEvents = conversationArchiveEvents,
             metadataFlow = metadataFlow,
             scope = scope,
         )
@@ -384,6 +522,8 @@ class ConversationMetadataDelegateImplTest {
         val delegate: ConversationMetadataDelegateImpl,
         val conversationsRepository: ConversationsRepository,
         val archiveConversation: ArchiveConversation,
+        val unarchiveConversation: UnarchiveConversation,
+        val conversationArchiveEvents: ConversationArchiveEventsImpl,
         val metadataFlow: MutableStateFlow<ConversationMetadata?>,
         val scope: TestScope,
     ) {

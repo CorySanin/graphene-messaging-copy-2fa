@@ -3,6 +3,7 @@ package com.android.messaging.ui.conversation.metadata.delegate
 import com.android.messaging.R
 import com.android.messaging.data.blockedparticipants.repository.BlockedParticipantsRepository
 import com.android.messaging.data.conversation.event.ConversationArchiveEvents
+import com.android.messaging.data.conversation.model.ArchivedConversation
 import com.android.messaging.data.conversation.model.ConversationId
 import com.android.messaging.data.conversation.model.metadata.ConversationMetadata
 import com.android.messaging.data.conversation.repository.ConversationsRepository
@@ -10,6 +11,7 @@ import com.android.messaging.di.core.DefaultDispatcher
 import com.android.messaging.domain.conversation.usecase.action.ArchiveConversation
 import com.android.messaging.domain.conversation.usecase.action.CheckConversationActionRequirements
 import com.android.messaging.domain.conversation.usecase.action.ConversationActionRequirementsResult
+import com.android.messaging.domain.conversation.usecase.action.UnarchiveConversation
 import com.android.messaging.ui.conversation.common.ConversationScreenDelegate
 import com.android.messaging.ui.conversation.metadata.mapper.ConversationMetadataUiStateMapper
 import com.android.messaging.ui.conversation.metadata.model.ConversationMetadataUiState
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -34,12 +37,14 @@ internal interface ConversationMetadataDelegate :
     ConversationScreenDelegate<ConversationMetadataUiState> {
     val effects: Flow<ConversationScreenEffect>
     val navigationEvents: Flow<NavEvent>
-    val archivedConversationIds: Flow<ConversationId>
+    val archivedConversations: Flow<ArchivedConversation>
+    val unarchivedConversationIds: Flow<ConversationId>
     val isDeleteConversationConfirmationVisible: StateFlow<Boolean>
 
     fun onArchiveConversationClick()
     fun onUnarchiveConversationClick()
-    fun onUndoArchiveClick(conversationId: ConversationId)
+    fun onUndoArchiveClick(archivedConversation: ArchivedConversation)
+    fun onUndoUnarchiveClick(conversationId: ConversationId)
     fun onUnblockConversationClick()
     fun onAddContactClick()
     fun onDeleteConversationClick()
@@ -54,6 +59,7 @@ internal class ConversationMetadataDelegateImpl @Inject constructor(
     private val blockedParticipantsRepository: BlockedParticipantsRepository,
     conversationArchiveEvents: ConversationArchiveEvents,
     private val archiveConversation: ArchiveConversation,
+    private val unarchiveConversation: UnarchiveConversation,
     @param:DefaultDispatcher
     private val defaultDispatcher: CoroutineDispatcher,
 ) : ConversationMetadataDelegate {
@@ -69,7 +75,12 @@ internal class ConversationMetadataDelegateImpl @Inject constructor(
 
     override val effects = _effects.asSharedFlow()
     override val navigationEvents = _navigationEvents.asSharedFlow()
-    override val archivedConversationIds = conversationArchiveEvents.archivedConversationIds
+    override val archivedConversations = conversationArchiveEvents.archivedConversations
+
+    override val unarchivedConversationIds = conversationArchiveEvents
+        .unarchivedConversationIds
+        .filter { conversationId -> conversationId == currentConversationId }
+
     override val state = _state.asStateFlow()
     override val isDeleteConversationConfirmationVisible =
         _isDeleteConversationConfirmationVisible.asStateFlow()
@@ -136,12 +147,27 @@ internal class ConversationMetadataDelegateImpl @Inject constructor(
     override fun onUnarchiveConversationClick() {
         val conversationId = currentConversationId ?: return
 
-        onUndoArchiveClick(conversationId = conversationId)
+        boundScope?.launch(defaultDispatcher) {
+            unarchiveConversation(conversationId = conversationId)
+            _navigationEvents.emit(NavEvent.CloseAfterUnarchive)
+        }
     }
 
-    override fun onUndoArchiveClick(conversationId: ConversationId) {
+    override fun onUndoArchiveClick(archivedConversation: ArchivedConversation) {
+        val conversationId = archivedConversation.conversationId
+
         boundScope?.launch(defaultDispatcher) {
             conversationsRepository.unarchiveConversation(conversationId = conversationId)
+
+            if (archivedConversation.wasPinned) {
+                conversationsRepository.pinConversation(conversationId = conversationId)
+            }
+        }
+    }
+
+    override fun onUndoUnarchiveClick(conversationId: ConversationId) {
+        boundScope?.launch(defaultDispatcher) {
+            conversationsRepository.archiveConversation(conversationId = conversationId)
         }
     }
 
@@ -179,7 +205,7 @@ internal class ConversationMetadataDelegateImpl @Inject constructor(
             return
         }
 
-        when (checkConversationActionRequirements()) {
+        when (checkConversationActionRequirements(requiresPreferredSmsSim = false)) {
             ConversationActionRequirementsResult.Ready -> {
                 _isDeleteConversationConfirmationVisible.value = true
             }

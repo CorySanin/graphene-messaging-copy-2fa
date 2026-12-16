@@ -7,6 +7,7 @@ import com.android.messaging.data.conversation.model.ParticipantId
 
 internal const val CONVERSATION_COMPOSE_BAR_TEST_TAG = "conversation_compose_bar"
 internal const val CONVERSATION_READ_ONLY_NOTICE_TEST_TAG = "conversation_read_only_notice"
+internal const val CONVERSATION_SATELLITE_NOTICE_TEST_TAG = "conversation_satellite_notice"
 internal const val CONVERSATION_ATTACHMENT_BUTTON_TEST_TAG = "conversation_attachment_button"
 internal const val CONVERSATION_ATTACHMENT_CONTACT_MENU_ITEM_TEST_TAG =
     "conversation_attachment_contact_menu_item"
@@ -37,6 +38,10 @@ internal const val CONVERSATION_DELETE_MESSAGES_CONFIRM_BUTTON_TEST_TAG =
     "conversation_delete_messages_confirm_button"
 internal const val CONVERSATION_DELETE_MESSAGES_DISMISS_BUTTON_TEST_TAG =
     "conversation_delete_messages_dismiss_button"
+internal const val CONVERSATION_OPEN_LINK_CONFIRM_BUTTON_TEST_TAG =
+    "conversation_open_link_confirm_button"
+internal const val CONVERSATION_OPEN_LINK_DISMISS_BUTTON_TEST_TAG =
+    "conversation_open_link_dismiss_button"
 internal const val CONVERSATION_INLINE_AUDIO_ATTACHMENT_PLAY_BUTTON_TEST_TAG =
     "conversation_inline_audio_attachment_play_button"
 internal const val CONVERSATION_INLINE_AUDIO_ATTACHMENT_PROGRESS_TEST_TAG =
